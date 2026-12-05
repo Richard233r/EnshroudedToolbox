@@ -113,8 +113,15 @@ namespace ItemViewer
                 categoryItems.Add(navItem);
             }
             Translate(settings.Values.Language);
+#if NAV_COLLAPSE
+            // 侧栏可收起：展开为完整导航，收起为图标条，状态写入设置并在下次启动还原。
+            navigation.PaneOpened += delegate { ApplyPaneState(true); };
+            navigation.PaneClosed += delegate { ApplyPaneState(false); };
+            ApplyPaneState(!settings.Values.SidebarCollapsed, false);
+#else
             // 该版本侧栏固定展开，不显示折叠按钮。
             navigation.IsPaneToggleVisible = false;
+#endif
             homeItem.TargetPageType = typeof(ItemListPage); settingsItem.TargetPageType = typeof(PreferencesPage);
             navigation.SetServiceProvider(new PageProvider(itemsPage, settings.Page, categoryPage, detailPage, mapPage));
             // NavigationView performs selection, page caching, transitions and keyboard navigation.
@@ -122,6 +129,18 @@ namespace ItemViewer
             if (Array.IndexOf(args, "--settings") >= 0 && !navigation.Navigate(typeof(PreferencesPage), null)) throw new Exception("Settings navigation failed.");
             if (Array.IndexOf(args, "--verify") >= 0) Dispatcher.BeginInvoke(new Action(Verify), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
         }
+#if NAV_COLLAPSE
+        // 侧栏展开/收起：展开为完整导航，收起为图标条；状态随设置持久化。
+        private void ApplyPaneState(bool open) { ApplyPaneState(open, true); }
+
+        private void ApplyPaneState(bool open, bool persist)
+        {
+            if (navigation.IsPaneOpen != open) navigation.IsPaneOpen = open;
+            if (!persist || verifying) return;
+            settings.Values.SidebarCollapsed = !open;
+            settings.Persist();
+        }
+#endif
 
         private void Translate(string language)
         {
@@ -138,7 +157,11 @@ namespace ItemViewer
         private static string VerificationReport()
         {
             string sidebarLine, mapLine;
+#if NAV_COLLAPSE
+            sidebarLine = "Sidebar: collapsible via the pane toggle, expanded rail and icon rail both available";
+#else
             sidebarLine = "Sidebar: fixed expanded, no collapse button";
+#endif
 #if MAP_FULL
             mapLine = "Map: terrain background, 57 marker groups with official icons, collapsible filter sidebar, wheel zoom and drag pan";
 #elif MAP_ZOOM
@@ -173,7 +196,11 @@ namespace ItemViewer
             try
             {
                 if (navigation.MenuItems.Count < 1 || navigation.FooterMenuItems.Count != 1) throw new Exception("Unexpected navigation entry.");
+#if NAV_COLLAPSE
+                if (!navigation.IsPaneToggleVisible) throw new Exception("The sidebar collapse button is missing.");
+#else
                 if (navigation.IsPaneToggleVisible) throw new Exception("This release must keep the sidebar fixed, but a collapse button is visible.");
+#endif
                 if (window.Icon == null) throw new Exception("Application icon did not load.");
                 if (((TitleBar)window.FindName("WindowTitleBar")).Icon == null) throw new Exception("Title bar icon did not load.");
                 if (((SymbolIcon)homeItem.Icon).Symbol != SymbolRegular.Home24) throw new Exception("Sidebar icon is not the home icon.");
@@ -252,6 +279,20 @@ namespace ItemViewer
                 mapPage.OpenFirstMarkerForVerify();
                 await Task.Delay(400); window.UpdateLayout();
                 Capture("map-marker-preview.png");
+#endif
+#if NAV_COLLAPSE
+                // 主导航侧栏收起：展开态与图标条态都要能切换，且内容区宽度随之变化。
+                if (!navigation.Navigate(typeof(ItemListPage), null)) throw new Exception("Home navigation failed.");
+                await Task.Delay(350); window.UpdateLayout();
+                double expandedWidth = itemsPage.ActualWidth;
+                Capture("nav-expanded-preview.png");
+                ApplyPaneState(false);
+                await Task.Delay(550); window.UpdateLayout();
+                double collapsedWidth = itemsPage.ActualWidth;
+                Capture("nav-collapsed-preview.png");
+                if (collapsedWidth <= expandedWidth + 10) throw new Exception("Sidebar collapse has no effect: " + (int)expandedWidth + " -> " + (int)collapsedWidth);
+                ApplyPaneState(true);
+                await Task.Delay(450); window.UpdateLayout();
 #endif
                 var changelog = ChangelogDialog.Create(window, "zh-CN");
                 changelog.Show(); await Task.Delay(400);

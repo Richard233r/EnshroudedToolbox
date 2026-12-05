@@ -12,7 +12,7 @@ if ($version -match '^v') { $version = $version.Substring(1) }
 # 版本与功能严格对应：1.0.0 默认页与全部分栏；1.0.1 地图整页与缩放；1.0.2 地图标记与筛选；1.0.3 侧栏收起。
 # 1.0.3 之后的版本号必须先与作者确认，未登记的功能组会直接报错，避免打出错版本。
 $defines = @()
-$known = @('1.0.0', '1.0.1', '1.0.2')
+$known = @('1.0.0', '1.0.1', '1.0.2', '1.0.3')
 if ($known -notcontains $version) { throw ('版本号 ' + $version + ' 尚未定义功能范围，请先与作者确认后再打包。') }
 $fullMap = ($version -eq '1.0.2' -or $version -eq '1.0.3')
 $navCollapse = ($version -eq '1.0.3')

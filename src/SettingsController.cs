@@ -14,7 +14,7 @@ namespace ItemViewer
     public sealed class ViewerSettings
     {
         public string Language = "zh-CN", ImagePath = "", Stretch = "UniformToFill";
-        public bool BackgroundEnabled, ExitToTray;
+        public bool BackgroundEnabled, ExitToTray, SidebarCollapsed;
         public double Opacity = 0.35;
         public static ViewerSettings Load(string path)
         {
@@ -26,6 +26,7 @@ namespace ItemViewer
             s.Stretch = (string)e.Element("Stretch") ?? s.Stretch;
             s.BackgroundEnabled = (bool?)e.Element("BackgroundEnabled") ?? false;
             s.ExitToTray = (bool?)e.Element("ExitToTray") ?? false;
+            s.SidebarCollapsed = (bool?)e.Element("SidebarCollapsed") ?? false;
             s.Opacity = Math.Max(0, Math.Min(1, (double?)e.Element("Opacity") ?? 0.35));
             if (double.IsNaN(s.Opacity) || double.IsInfinity(s.Opacity)) s.Opacity = 0.35;
             if (s.Language != "zh-CN" && s.Language != "en-US") s.Language = "zh-CN";
@@ -34,7 +35,7 @@ namespace ItemViewer
         public void Save(string path)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path));
-            XElement e = new XElement("Settings", new XElement("Language", Language), new XElement("ImagePath", ImagePath), new XElement("Stretch", Stretch), new XElement("BackgroundEnabled", BackgroundEnabled), new XElement("ExitToTray", ExitToTray), new XElement("Opacity", Opacity));
+            XElement e = new XElement("Settings", new XElement("Language", Language), new XElement("ImagePath", ImagePath), new XElement("Stretch", Stretch), new XElement("BackgroundEnabled", BackgroundEnabled), new XElement("ExitToTray", ExitToTray), new XElement("SidebarCollapsed", SidebarCollapsed), new XElement("Opacity", Opacity));
             string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try { e.Save(temporary); if (File.Exists(path)) File.Replace(temporary, path, null); else File.Move(temporary, path); }
             finally { if (File.Exists(temporary)) File.Delete(temporary); }
