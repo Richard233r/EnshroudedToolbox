@@ -68,8 +68,31 @@ namespace ItemViewer
             Content = root;
 
             mapHost.SizeChanged += delegate { FitViewport(); };
+#if MAP_ZOOM
+            mapHost.MouseWheel += OnWheel;
+            mapHost.MouseLeftButtonDown += OnLeftDown;
+            mapHost.MouseMove += OnMove;
+            mapHost.MouseLeftButtonUp += OnLeftUp;
+            mapHost.Children.Add(BuildHint());
+#endif
         }
 
+#if MAP_ZOOM
+        private UIElement BuildHint()
+        {
+            var hint = new TextBlock
+            {
+                Text = "滚轮缩放 · 按住左键拖动",
+                FontSize = 11,
+                Margin = new Thickness(16, 0, 0, 14),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                IsHitTestVisible = false
+            };
+            hint.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorTertiaryBrush");
+            return hint;
+        }
+#endif
 
         public void AttachViewport(FrameworkElement navigationViewport)
         {
@@ -96,6 +119,58 @@ namespace ItemViewer
             translate.Y = (mapHost.ActualHeight - DesignH * s) / 2;
         }
 
+#if MAP_ZOOM
+        private void OnWheel(object sender, MouseWheelEventArgs e)
+        {
+            ZoomBy(e.Delta > 0 ? 1.12 : 1 / 1.12, e.GetPosition(mapHost));
+            e.Handled = true;
+        }
+
+        private void ZoomBy(double factor, Point? anchor)
+        {
+            Point p = anchor.HasValue ? anchor.Value : new Point(mapHost.ActualWidth / 2, mapHost.ActualHeight / 2);
+            double oldScale = scale.ScaleX;
+            if (oldScale <= 0.001) return;
+            double previous = zoom;
+            zoom = zoom * factor;
+            if (zoom < 0.2) zoom = 0.2;
+            if (zoom > 6.0) zoom = 6.0;
+            if (Math.Abs(zoom - previous) < 0.0001) return;
+
+            double newScale = baseFit * zoom;
+            double cx = (p.X - translate.X) / oldScale;
+            double cy = (p.Y - translate.Y) / oldScale;
+            scale.ScaleX = scale.ScaleY = newScale;
+            translate.X = p.X - cx * newScale;
+            translate.Y = p.Y - cy * newScale;
+        }
+
+        private void OnLeftDown(object sender, MouseButtonEventArgs e)
+        {
+            dragging = true;
+            moved = false;
+            dragStart = e.GetPosition(mapHost);
+            translateStart = new Vector(translate.X, translate.Y);
+            mapHost.CaptureMouse();
+        }
+
+        private void OnMove(object sender, MouseEventArgs e)
+        {
+            if (!dragging) return;
+            Point p = e.GetPosition(mapHost);
+            double dx = p.X - dragStart.X;
+            double dy = p.Y - dragStart.Y;
+            if (Math.Abs(dx) > 3 || Math.Abs(dy) > 3) moved = true;
+            translate.X = translateStart.X + dx;
+            translate.Y = translateStart.Y + dy;
+        }
+
+        private void OnLeftUp(object sender, MouseButtonEventArgs e)
+        {
+            dragging = false;
+            if (mapHost.IsMouseCaptured) mapHost.ReleaseMouseCapture();
+        }
+#endif
 
         private void LoadMap()
         {
@@ -125,6 +200,9 @@ namespace ItemViewer
         internal void CollapseForVerify(bool value) { }
 
         internal void ZoomForVerify() { }
+#if MAP_ZOOM
+        internal void ZoomForVerifyZoom() { ZoomBy(2.4, null); }
+#endif
 
         internal void OpenFirstMarkerForVerify() { }
 
