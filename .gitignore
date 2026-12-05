@@ -1,0 +1,5 @@
+bin/
+dist/
+work/
+*.zip
+*.user
