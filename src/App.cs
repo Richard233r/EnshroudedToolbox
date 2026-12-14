@@ -125,6 +125,15 @@ namespace ItemViewer
             homeItem.TargetPageType = typeof(ItemListPage); settingsItem.TargetPageType = typeof(PreferencesPage);
             navigation.SetServiceProvider(new PageProvider(itemsPage, settings.Page, categoryPage, detailPage, mapPage));
             // NavigationView performs selection, page caching, transitions and keyboard navigation.
+            // 自检截图时把窗口挪到屏幕外且不激活，避免构建过程抢占前台、打断正在进行的其他操作。
+            if (Array.IndexOf(args, "--offscreen") >= 0)
+            {
+                window.ShowActivated = false;
+                window.ShowInTaskbar = false;
+                window.WindowStartupLocation = WindowStartupLocation.Manual;
+                window.Left = -30000;
+                window.Top = -30000;
+            }
             window.Show(); if (!navigation.Navigate(typeof(ItemListPage), null)) throw new Exception("Home navigation failed.");
             if (Array.IndexOf(args, "--settings") >= 0 && !navigation.Navigate(typeof(PreferencesPage), null)) throw new Exception("Settings navigation failed.");
             if (Array.IndexOf(args, "--verify") >= 0) Dispatcher.BeginInvoke(new Action(Verify), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
@@ -163,7 +172,7 @@ namespace ItemViewer
             sidebarLine = "Sidebar: fixed expanded, no collapse button";
 #endif
 #if MAP_FULL
-            mapLine = "Map: terrain background, 57 marker groups with official icons, collapsible filter sidebar, wheel zoom and drag pan";
+            mapLine = "Map: native-pixel terrain background up to 1.2x, 57 marker groups with official icons, filter sidebar with per-section checkboxes, click-to-rename saved on Enter";
 #elif MAP_ZOOM
             mapLine = "Map: full-page terrain background with wheel zoom and drag pan";
 #else
@@ -265,6 +274,12 @@ namespace ItemViewer
                 if (mapPage.Content == null || mapPage.ActualWidth < 100 || mapPage.ActualHeight < 100) throw new Exception("Map page is not visible.");
                 mapPage.Verify();
                 Capture("map-preview.png");
+                // 分段选择框取消勾选：整段标记与分组一并隐藏。
+                mapPage.SectionForVerify(false);
+                await Task.Delay(300); window.UpdateLayout();
+                Capture("map-section-off-preview.png");
+                mapPage.SectionForVerify(true);
+                await Task.Delay(300); window.UpdateLayout();
 #if MAP_FULL
                 // 收起筛选侧栏：动画结束后只剩图标竖排。
                 mapPage.CollapseForVerify(true);
@@ -276,9 +291,18 @@ namespace ItemViewer
                 mapPage.ZoomForVerify();
                 await Task.Delay(500); window.UpdateLayout();
                 Capture("map-zoom-preview.png");
+                // 放大到原始像素：底图仍按原图渲染，不出现插值糊边。
+                mapPage.ZoomForNativeVerify();
+                await Task.Delay(500); window.UpdateLayout();
+                Capture("map-native-preview.png");
                 mapPage.OpenFirstMarkerForVerify();
                 await Task.Delay(400); window.UpdateLayout();
                 Capture("map-marker-preview.png");
+                // 点击标记改名：名称右侧编辑按钮展开输入框，回车保存。
+                mapPage.EditFirstMarkerForVerify();
+                await Task.Delay(400); window.UpdateLayout();
+                Capture("map-label-edit-preview.png");
+                mapPage.CloseInfoForVerify();
 #endif
 #if NAV_COLLAPSE
                 // 主导航侧栏收起：展开态与图标条态都要能切换，且内容区宽度随之变化。

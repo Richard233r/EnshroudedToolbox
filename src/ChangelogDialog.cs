@@ -144,6 +144,22 @@ namespace ItemViewer
             {
                 new
                 {
+                    Version = "1.0.4",
+                    Date = "2026-12-05",
+                    Changes = new[]
+                    {
+                        L("地图改用底图原始像素画布，缩放上限按原图算（约 1.2 倍原始像素），放大后线条与文字依旧清晰，不再二次放大糊边。", "The map now renders on the source image's native pixel canvas; zoom stops at about 1.2x native so terrain lines stay sharp."),
+                        L("标记与文字标签在任何缩放下都保持恒定屏幕尺寸；缩放超过底图 50% 后自动显示名称。", "Markers and labels keep a constant on-screen size at any zoom, and names appear once the map passes half of its native size."),
+                        L("点击标记弹出信息卡，名称右侧新增编辑按钮，点开即可改名，回车直接保存。", "Clicking a marker opens an info card with an edit button next to the name; press Enter to save the new name."),
+                        L("自定义名称写入本地 marker-labels.tsv，重启后仍生效；清空名称并回车即恢复原站名称。", "Custom names are stored in the local marker-labels.tsv and survive restarts; clearing the name restores the original title."),
+                        L("滚轮缩放、拖动平移与左侧筛选侧栏保持不变。", "Wheel zoom, drag panning and the filter sidebar are unchanged."),
+                        L("标记改为整层统一绘制：全选 1667 个标记时也只是重画一层，勾选、拖动与缩放不再卡顿。", "Markers are now drawn as one layer, so toggling all 1667 markers, dragging and zooming no longer stutter."),
+                        L("筛选侧栏每个分段标题右侧加了选择框，勾选显示整段分类，取消勾选即整段隐藏，段内只勾了一部分时显示半选状态。", "Every section title in the filter sidebar now has a checkbox: tick it to show the whole category, clear it to hide the whole category, and a partial selection shows as indeterminate."),
+                        L("古代尖塔与灰烬摇篮快速旅行的图标去掉白色底板，改为透明背景，叠在地图上不再有白方块。", "The Ancient Spire and Cinder Vault fast-travel icon lost its white plate and is now transparent, so it no longer shows a white square on the map.")
+                    }
+                },
+                new
+                {
                     Version = "1.0.3",
                     Date = "2026-12-05",
                     Changes = new[]

@@ -12,10 +12,10 @@ if ($version -match '^v') { $version = $version.Substring(1) }
 # 版本与功能严格对应：1.0.0 默认页与全部分栏；1.0.1 地图整页与缩放；1.0.2 地图标记与筛选；1.0.3 侧栏收起。
 # 1.0.3 之后的版本号必须先与作者确认，未登记的功能组会直接报错，避免打出错版本。
 $defines = @()
-$known = @('1.0.0', '1.0.1', '1.0.2', '1.0.3')
+$known = @('1.0.0', '1.0.1', '1.0.2', '1.0.3', '1.0.4')
 if ($known -notcontains $version) { throw ('版本号 ' + $version + ' 尚未定义功能范围，请先与作者确认后再打包。') }
-$fullMap = ($version -eq '1.0.2' -or $version -eq '1.0.3')
-$navCollapse = ($version -eq '1.0.3')
+$fullMap = ($version -eq '1.0.2' -or $version -eq '1.0.3' -or $version -eq '1.0.4')
+$navCollapse = ($version -eq '1.0.3' -or $version -eq '1.0.4')
 if ($version -eq '1.0.0') { $defines += 'MAP_BASIC' }
 elseif ($version -eq '1.0.1') { $defines += 'MAP_ZOOM' }
 else { $defines += 'MAP_FULL'; $defines += 'MAP_SIDEBAR' }
@@ -84,7 +84,8 @@ Write-Host ('Built: ' + $exePath)
 if ($Verify) {
     $report = Join-Path $outputDir 'verification.txt'
     if(Test-Path -LiteralPath $report){ Remove-Item -LiteralPath $report }
-    $process = Start-Process -FilePath $exePath -ArgumentList '--verify' -PassThru -WindowStyle Hidden
+    # 离屏自检：窗口不激活也不进任务栏，构建时不会打断前台操作。
+    $process = Start-Process -FilePath $exePath -ArgumentList '--verify','--offscreen' -PassThru -WindowStyle Hidden
     if (-not $process.WaitForExit(30000)) { $process.Kill(); throw 'Verification timed out.' }
     if ($process.ExitCode -ne 0) { if(Test-Path -LiteralPath $report){Get-Content -LiteralPath $report}; $startupError = Join-Path ([IO.Path]::GetTempPath()) 'ItemViewer-startup-error.txt'; if(Test-Path -LiteralPath $startupError){Get-Content -LiteralPath $startupError}; throw ('Verification failed: ' + $process.ExitCode) }
     Get-Content -LiteralPath $report
@@ -126,7 +127,7 @@ if ($Package) {
     if (Test-Path -LiteralPath $standaloneDir) { Remove-Item -LiteralPath $standaloneDir -Recurse -Force }
     New-Item -ItemType Directory -Path $standaloneDir -Force | Out-Null
     Copy-Item -LiteralPath $exePath -Destination (Join-Path $standaloneDir ($displayName + '.exe')) -Force
-    $featureText = if ($navCollapse) { '默认页与全部分栏、地图标记与筛选、地图缩放平移、侧栏收起' } elseif ($fullMap) { '默认页与全部分栏、地图标记与筛选、地图缩放平移' } elseif ($version -eq '1.0.1') { '默认页与全部分栏、地图整页底图与缩放平移' } else { '默认页与全部分栏、地图整页底图' }
+    $featureText = if ($version -eq '1.0.4') { '默认页与全部分栏、地图标记与左侧筛选（分段整段勾选开关）、原生像素清晰缩放、点标记改名并回车保存、侧栏收起' } elseif ($navCollapse) { '默认页与全部分栏、地图标记与筛选、地图缩放平移、侧栏收起' } elseif ($fullMap) { '默认页与全部分栏、地图标记与筛选、地图缩放平移' } elseif ($version -eq '1.0.1') { '默认页与全部分栏、地图整页底图与缩放平移' } else { '默认页与全部分栏、地图整页底图' }
     $guide = @"
 $displayName
 
@@ -144,3 +145,5 @@ $displayName
     [IO.File]::WriteAllText((Join-Path $standaloneDir '使用说明.txt'), $guide, (New-Object System.Text.UTF8Encoding($true)))
     Write-Host ('Standalone: ' + $standaloneDir)
 }
+
+

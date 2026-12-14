@@ -9,6 +9,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using Wpf.Ui.Controls;
 using Button = System.Windows.Controls.Button;
 using CheckBox = System.Windows.Controls.CheckBox;
@@ -24,8 +25,12 @@ namespace ItemViewer
     // 交互：滚轮以光标为中心缩放，长按左键拖动平移。
     public sealed class MapPage : Page
     {
-        private const double DesignW = 1000;
-        private const double DesignH = 537;
+        // 画布尺寸跟底图原始像素一致，缩放最多到 1.2 倍原始像素，放大后依旧清晰。
+        private double designW = 1000;
+        private double designH = 537;
+        private double maxZoom = 6.0;
+        // 缩放超过底图 50% 后显示文字标签，避免整图时糊成一片。
+        private const double LabelScaleThreshold = 0.5;
         private const double GameSize = 10240;
         private const double SidebarExpanded = 272;
         private const double SidebarCollapsed = 56;
@@ -35,7 +40,7 @@ namespace ItemViewer
         private readonly Grid mapHost;
         private readonly Canvas contentHost;
         private readonly Image mapImage;
-        private readonly Canvas markerCanvas;
+        private readonly MarkerLayer markerLayer;
         private readonly Border sidebar;
         private Grid sideExpanded;
         private readonly StackPanel sideRail;
@@ -46,7 +51,13 @@ namespace ItemViewer
         private readonly Border infoCard;
         private StackPanel infoBody;
         private readonly HashSet<string> enabled = new HashSet<string>(StringComparer.Ordinal);
-        private readonly List<MarkerVisual> visuals = new List<MarkerVisual>();
+        // 用户给标记改的名字：键为「分组|X|Y」，存在本地 marker-labels.tsv。
+        private readonly Dictionary<string, string> customLabels = new Dictionary<string, string>(StringComparer.Ordinal);
+        private Grid infoHead;
+        private TextBlock infoName;
+        // 最近一帧画出的标记（屏幕坐标）与已排好的标签文本，供命中与重绘复用。
+        private List<MarkerSpot> visibleNow = new List<MarkerSpot>();
+        private readonly Dictionary<MapMarker, FormattedText> labelTexts = new Dictionary<MapMarker, FormattedText>();
         private readonly List<GroupRow> rows = new List<GroupRow>();
         private readonly List<SectionRow> sectionRows = new List<SectionRow>();
 
@@ -65,14 +76,6 @@ namespace ItemViewer
         // 点击标记进入条目详情页的回调（由 App 注入，保留以兼容既有导航）。
         public Action<CatalogEntry, CatalogCategory> OpenEntry;
 
-        private sealed class MarkerVisual
-        {
-            internal FrameworkElement Element;
-            internal ScaleTransform Scale;
-            internal MapGroup Group;
-            internal MapMarker Marker;
-        }
-
         private sealed class GroupRow
         {
             internal MapGroup Group;
@@ -83,7 +86,8 @@ namespace ItemViewer
         private sealed class SectionRow
         {
             internal MapSection Section;
-            internal TextBlock Header;
+            internal FrameworkElement Header;
+            internal CheckBox Box;
         }
 
         public MapPage()
@@ -100,25 +104,31 @@ namespace ItemViewer
 
             scale = new ScaleTransform();
             translate = new TranslateTransform();
+            // 先给一个铺满整图的近似比例，避免首次渲染时被当成放大状态挂满文字标签。
+            scale.ScaleX = scale.ScaleY = 0.2;
             var transform = new TransformGroup();
             transform.Children.Add(scale);
             transform.Children.Add(translate);
 
             contentHost = new Canvas
             {
-                Width = DesignW,
-                Height = DesignH,
+                Width = designW,
+                Height = designH,
                 RenderTransform = transform,
                 RenderTransformOrigin = new Point(0, 0)
             };
 
-            mapImage = new Image { Stretch = Stretch.Fill, Width = DesignW, Height = DesignH };
+            mapImage = new Image { Stretch = Stretch.Fill, Width = designW, Height = designH };
+            RenderOptions.SetBitmapScalingMode(mapImage, BitmapScalingMode.HighQuality);
             LoadMap();
             contentHost.Children.Add(mapImage);
 
-            markerCanvas = new Canvas { Width = DesignW, Height = DesignH, Background = Brushes.Transparent };
-            contentHost.Children.Add(markerCanvas);
+            markerLayer = new MarkerLayer(this);
+            markerLayer.HorizontalAlignment = HorizontalAlignment.Stretch;
+            markerLayer.VerticalAlignment = VerticalAlignment.Stretch;
             mapHost.Children.Add(contentHost);
+            // 标记层盖在底图之上，控件与信息卡再盖在标记层之上。
+            mapHost.Children.Add(markerLayer);
 
             mapHost.Children.Add(BuildZoomControls());
             infoCard = BuildInfoCard();
@@ -154,6 +164,7 @@ namespace ItemViewer
 
             Content = root;
 
+            LoadCustomLabels();
             BuildFilters(BrushOf("SolidBackgroundFillColorBaseBrush", "#202020"));
             mapHost.SizeChanged += delegate { FitViewport(); };
             mapHost.MouseWheel += OnWheel;
@@ -431,15 +442,33 @@ namespace ItemViewer
 
             foreach (var section in MapData.Sections)
             {
+                // 分段标题 + 右侧选择框：勾选显示整段，取消勾选隐藏整段。
+                var headerPanel = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Margin = new Thickness(12, 9, 4, 3)
+                };
                 var header = new TextBlock
                 {
                     Text = section.Title,
                     FontSize = 11,
-                    Margin = new Thickness(4, 10, 4, 4)
+                    VerticalAlignment = VerticalAlignment.Center
                 };
                 header.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorTertiaryBrush");
-                groupHost.Children.Add(header);
-                sectionRows.Add(new SectionRow { Section = section, Header = header });
+                var sectionBox = new CheckBox
+                {
+                    IsThreeState = true,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(8, 0, 0, 0)
+                };
+                headerPanel.Children.Add(header);
+                headerPanel.Children.Add(sectionBox);
+                groupHost.Children.Add(headerPanel);
+
+                var sectionRow = new SectionRow { Section = section, Header = headerPanel, Box = sectionBox };
+                var capturedSection = section;
+                sectionBox.Click += delegate { SetSection(capturedSection, sectionBox.IsChecked == true); };
+                sectionRows.Add(sectionRow);
 
                 foreach (var group in section.Groups)
                 {
@@ -477,8 +506,8 @@ namespace ItemViewer
                 Tag = group.Key
             };
             var captured = group;
-            box.Checked += delegate { enabled.Add(captured.Key); RenderMarkers(); };
-            box.Unchecked += delegate { enabled.Remove(captured.Key); RenderMarkers(); };
+            box.Checked += delegate { enabled.Add(captured.Key); RefreshSectionBoxes(); RenderMarkers(); };
+            box.Unchecked += delegate { enabled.Remove(captured.Key); RefreshSectionBoxes(); RenderMarkers(); };
             grid.Children.Add(box);
 
             var icon = new Image
@@ -532,6 +561,38 @@ namespace ItemViewer
                 var on = enabled.Contains(row.Group.Key);
                 if (row.Box.IsChecked != on) row.Box.IsChecked = on;
             }
+            RefreshSectionBoxes();
+        }
+
+        // 整段勾选/取消：一次性打开或关闭该分类下的全部小组。
+        private void SetSection(MapSection section, bool on)
+        {
+            if (section == null) return;
+            foreach (var group in section.Groups)
+            {
+                if (on) enabled.Add(group.Key);
+                else enabled.Remove(group.Key);
+            }
+            SyncCheckBoxes();
+            RenderMarkers();
+        }
+
+        // 按段内已启用的小组数量，把分段选择框置为 全选 / 半选 / 全不选。
+        private void RefreshSectionBoxes()
+        {
+            foreach (var row in sectionRows)
+            {
+                if (row.Box == null || row.Section == null) continue;
+                var total = 0;
+                var on = 0;
+                foreach (var group in row.Section.Groups)
+                {
+                    total++;
+                    if (enabled.Contains(group.Key)) on++;
+                }
+                bool? state = on == 0 ? false : (on == total ? true : (bool?)null);
+                if (row.Box.IsChecked != state) row.Box.IsChecked = state;
+            }
         }
 
         private void SetAllGroups(bool on)
@@ -570,148 +631,135 @@ namespace ItemViewer
             }
         }
 
-        // ================= 标记渲染 =================
+        // ================= 标记绘制 =================
+        // 标记不再一个元素一个元素地摆：整层由一个自绘元素一次性画出，
+        // 勾选、拖动、缩放都只是重画这一张图，元素数量与标记数无关。
+        private sealed class MarkerLayer : FrameworkElement
+        {
+            private readonly MapPage owner;
+
+            internal MarkerLayer(MapPage page)
+            {
+                owner = page;
+                IsHitTestVisible = true;
+                ClipToBounds = true;
+                Cursor = Cursors.Hand;
+            }
+
+            protected override void OnRender(DrawingContext drawingContext)
+            {
+                base.OnRender(drawingContext);
+                owner.PaintMarkers(drawingContext, this);
+            }
+        }
+
+        private sealed class MarkerSpot
+        {
+            internal MapGroup Group;
+            internal MapMarker Marker;
+            internal double Px;
+            internal double Py;
+        }
+
         private void RenderMarkers()
         {
-            var picked = new List<MapGroup>();
             var total = 0;
+            foreach (var group in MapData.Groups)
+            {
+                if (enabled.Contains(group.Key)) total += group.Markers.Count;
+            }
+            labelState = total <= LabelMarkerLimit || scale.ScaleX >= LabelScaleThreshold;
+            if (markerLayer != null) markerLayer.InvalidateVisual();
+        }
+
+        // 每帧只做一遍绘制：视口外的直接跳过，屏幕坐标下图标固定 15px。
+        internal void PaintMarkers(DrawingContext dc, FrameworkElement layer)
+        {
+            double s = scale.ScaleX;
+            if (s <= 0.001) return;
+            double width = layer.ActualWidth;
+            double height = layer.ActualHeight;
+            if (width < 1 || height < 1) return;
+
+            var spots = new List<MarkerSpot>(Math.Max(16, visibleNow.Count));
+            var occupied = labelState ? new List<Rect>() : null;
+            double dpi = VisualTreeHelper.GetDpi(layer).PixelsPerDip;
+            var plateBrush = new SolidColorBrush(Color.FromArgb(0xB0, 0x15, 0x17, 0x1B));
+            plateBrush.Freeze();
+
             foreach (var group in MapData.Groups)
             {
                 if (!enabled.Contains(group.Key)) continue;
                 if (group.Markers.Count == 0) continue;
-                picked.Add(group);
-                total += group.Markers.Count;
-            }
-
-            var withLabels = total <= LabelMarkerLimit || zoom >= 1.35;
-            labelState = withLabels;
-
-            markerCanvas.Children.Clear();
-            visuals.Clear();
-
-            // 文字标签做贪心避让：屏幕空间里与已放置标签相交就只保留图标，避免糊成一片。
-            var occupied = new List<Rect>();
-            double view = scale.ScaleX > 0.001 ? scale.ScaleX : baseFit * zoom;
-
-            foreach (var group in picked)
-            {
+                var icon = group.Icon;
                 foreach (var marker in group.Markers)
                 {
-                    var labelled = withLabels && !LabelCollides(occupied, group, marker, view);
-                    var visual = BuildMarker(group, marker, labelled);
-                    Canvas.SetLeft(visual.Element, marker.X * DesignW);
-                    Canvas.SetTop(visual.Element, marker.Y * DesignH);
-                    markerCanvas.Children.Add(visual.Element);
-                    visuals.Add(visual);
+                    double px = marker.X * designW * s + translate.X;
+                    double py = marker.Y * designH * s + translate.Y;
+                    if (px < -30 || py < -30 || px > width + 30 || py > height + 30) continue;
+                    spots.Add(new MarkerSpot { Group = group, Marker = marker, Px = px, Py = py });
                 }
             }
 
-            ApplyMarkerScale();
-        }
-
-        private bool LabelCollides(List<Rect> occupied, MapGroup group, MapMarker marker, double view)
-        {
-            double px = marker.X * DesignW * view;
-            double py = marker.Y * DesignH * view;
-            double width = 15 + LabelWidth(group.Title);
-            var rect = new Rect(px - 7.5, py - 9, width, 18);
-            foreach (var taken in occupied)
+            foreach (var spot in spots)
             {
-                if (taken.IntersectsWith(rect)) return true;
-            }
-            occupied.Add(rect);
-            return false;
-        }
+                dc.DrawImage(spot.Group.Icon, new Rect(spot.Px - 7.5, spot.Py - 7.5, 15, 15));
+                if (!labelState) continue;
 
-        private static double LabelWidth(string text)
-        {
-            double width = 0;
-            foreach (var ch in text)
-            {
-                width += ch > 0x7F ? 10.5 : 6.0;
-            }
-            return width + 10;
-        }
-
-        private MarkerVisual BuildMarker(MapGroup group, MapMarker marker, bool withLabels)
-        {
-            var panel = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Margin = new Thickness(-7.5, -7.5, 0, 0),
-                Cursor = Cursors.Hand,
-                RenderTransformOrigin = new Point(0, 0.5)
-            };
-
-            var icon = new Image
-            {
-                Source = group.Icon,
-                Width = 15,
-                Height = 15,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            panel.Children.Add(icon);
-
-            if (withLabels)
-            {
-                var label = new TextBlock
+                var text = LabelTextFor(spot.Group, spot.Marker, dpi);
+                double textWidth = Math.Min(text.Width, 112);
+                var rect = new Rect(spot.Px + 9, spot.Py - 8.5, textWidth + 8, 17);
+                bool blocked = false;
+                foreach (var taken in occupied)
                 {
-                    Text = group.Title,
-                    FontSize = 10,
-                    Foreground = Brushes.White,
-                    MaxWidth = 108,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                var plate = new Border
-                {
-                    Child = label,
-                    Background = new SolidColorBrush(Color.FromArgb(0xB0, 0x15, 0x17, 0x1B)),
-                    CornerRadius = new CornerRadius(3),
-                    Padding = new Thickness(4, 0, 4, 0),
-                    Margin = new Thickness(3, 0, 0, 0),
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                panel.Children.Add(plate);
+                    if (taken.IntersectsWith(rect)) { blocked = true; break; }
+                }
+                if (blocked) continue;
+                occupied.Add(rect);
+                dc.DrawRoundedRectangle(plateBrush, null, rect, 3, 3);
+                dc.DrawText(text, new Point(rect.X + 4, rect.Y + (rect.Height - text.Height) / 2));
             }
 
-            var tip = new TextBlock();
-            tip.Inlines.Add(new Run(marker.Label) { FontWeight = FontWeights.SemiBold });
-            tip.Inlines.Add(new Run("\n" + group.Title + " · X " + (marker.X * GameSize).ToString("0.#") + " / Y " + (marker.Y * GameSize).ToString("0.#")) { Foreground = Brushes.Gray });
-            panel.ToolTip = tip;
-
-            var capturedGroup = group;
-            var capturedMarker = marker;
-            panel.MouseLeftButtonUp += delegate
-            {
-                if (moved) return;
-                ShowInfo(capturedGroup, capturedMarker);
-            };
-
-            var markerScale = new ScaleTransform(1, 1);
-            panel.RenderTransform = markerScale;
-
-            return new MarkerVisual { Element = panel, Scale = markerScale, Group = group, Marker = marker };
+            visibleNow = spots;
         }
 
-        private void ApplyMarkerScale()
+        private FormattedText LabelTextFor(MapGroup group, MapMarker marker, double dpi)
         {
-            double s = scale.ScaleX;
-            if (s <= 0.001) return;
-            double inverse = 1.0 / s;
-            if (inverse < 0.16) inverse = 0.16;
-            if (inverse > 1.8) inverse = 1.8;
-            foreach (var visual in visuals)
+            FormattedText cached;
+            if (labelTexts.TryGetValue(marker, out cached)) return cached;
+            var text = new FormattedText(
+                DisplayName(group, marker),
+                System.Globalization.CultureInfo.CurrentUICulture,
+                FlowDirection.LeftToRight,
+                new Typeface("Microsoft YaHei UI"),
+                10,
+                Brushes.White,
+                dpi);
+            text.MaxTextWidth = 112;
+            text.Trimming = TextTrimming.CharacterEllipsis;
+            labelTexts[marker] = text;
+            return text;
+        }
+
+        // 点击落点找最近的标记，命中半径 11px。
+        private MarkerSpot HitMarker(Point point)
+        {
+            MarkerSpot best = null;
+            double bestDistance = 11 * 11;
+            foreach (var spot in visibleNow)
             {
-                visual.Scale.ScaleX = inverse;
-                visual.Scale.ScaleY = inverse;
+                double dx = spot.Px - point.X;
+                double dy = spot.Py - point.Y;
+                double distance = dx * dx + dy * dy;
+                if (distance <= bestDistance) { bestDistance = distance; best = spot; }
             }
+            return best;
         }
 
         // ================= 信息卡 =================
         private Border BuildInfoCard()
         {
-            infoBody = new StackPanel { Margin = new Thickness(12, 10, 12, 12), Width = 232 };
+            infoBody = new StackPanel { Margin = new Thickness(12, 10, 12, 12), Width = 268 };
 
             var card = new Border
             {
@@ -736,6 +784,8 @@ namespace ItemViewer
             head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            infoHead = head;
 
             var icon = new Image
             {
@@ -749,14 +799,37 @@ namespace ItemViewer
 
             var name = new TextBlock
             {
-                Text = group.Title,
+                Text = DisplayName(group, marker),
                 FontSize = 14,
                 FontWeight = FontWeights.SemiBold,
-                VerticalAlignment = VerticalAlignment.Center
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
             };
             name.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
+            infoName = name;
             Grid.SetColumn(name, 1);
             head.Children.Add(name);
+
+            // 名称右侧的编辑按钮：点开变成文本框，回车直接保存到本地。
+            var edit = new Button
+            {
+                Content = "✎",
+                Width = 24,
+                Height = 24,
+                FontSize = 12,
+                Padding = new Thickness(0),
+                Margin = new Thickness(6, 0, 0, 0),
+                ToolTip = "修改名称（回车保存）",
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Cursor = Cursors.Hand
+            };
+            edit.Foreground = BrushOf("TextFillColorSecondaryBrush", "#9A9A9A");
+            var capturedGroup = group;
+            var capturedMarker = marker;
+            edit.Click += delegate { BeginLabelEdit(capturedGroup, capturedMarker); };
+            Grid.SetColumn(edit, 2);
+            head.Children.Add(edit);
 
             var close = new Button
             {
@@ -765,13 +838,14 @@ namespace ItemViewer
                 Height = 24,
                 FontSize = 11,
                 Padding = new Thickness(0),
+                Margin = new Thickness(4, 0, 0, 0),
                 Background = Brushes.Transparent,
                 BorderThickness = new Thickness(0),
                 Cursor = Cursors.Hand
             };
             close.Foreground = BrushOf("TextFillColorSecondaryBrush", "#9A9A9A");
             close.Click += delegate { infoCard.Visibility = Visibility.Collapsed; };
-            Grid.SetColumn(close, 2);
+            Grid.SetColumn(close, 3);
             head.Children.Add(close);
             infoBody.Children.Add(head);
 
@@ -817,6 +891,107 @@ namespace ItemViewer
             infoCard.Visibility = Visibility.Visible;
         }
 
+        // 把名称换成输入框：回车保存、Esc 取消，失焦时同样按取消处理。
+        private void BeginLabelEdit(MapGroup group, MapMarker marker)
+        {
+            if (infoHead == null || infoName == null) return;
+
+            var box = new TextBox
+            {
+                Text = DisplayName(group, marker),
+                FontSize = 13,
+                Height = 26,
+                Padding = new Thickness(6, 0, 6, 0),
+                VerticalContentAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 0, 0)
+            };
+            Grid.SetColumn(box, 1);
+            infoName.Visibility = Visibility.Collapsed;
+            infoHead.Children.Add(box);
+
+            bool finished = false;
+            Action<bool> finish = delegate(bool commit)
+            {
+                if (finished) return;
+                finished = true;
+                string text = box.Text;
+                infoHead.Children.Remove(box);
+                infoName.Visibility = Visibility.Visible;
+                if (commit)
+                {
+                    SaveCustomLabel(KeyOf(group, marker), text);
+                    infoName.Text = DisplayName(group, marker);
+                    labelTexts.Remove(marker);
+                    RenderMarkers();
+                }
+            };
+
+            box.KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.Key == Key.Enter) { finish(true); e.Handled = true; }
+                else if (e.Key == Key.Escape) { finish(false); e.Handled = true; }
+            };
+            box.LostFocus += delegate { finish(false); };
+
+            box.Loaded += delegate { box.Focus(); box.SelectAll(); };
+            box.Focus();
+        }
+
+        // ================= 标记名称本地存储 =================
+        private static string LabelStorePath()
+        {
+            string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ItemViewer");
+            return System.IO.Path.Combine(dir, "marker-labels.tsv");
+        }
+
+        private void LoadCustomLabels()
+        {
+            try
+            {
+                string path = LabelStorePath();
+                if (!System.IO.File.Exists(path)) return;
+                foreach (string line in System.IO.File.ReadAllLines(path))
+                {
+                    int split = line.IndexOf('\t');
+                    if (split <= 0) continue;
+                    string key = line.Substring(0, split);
+                    string text = line.Substring(split + 1).Trim();
+                    if (text.Length > 0) customLabels[key] = text;
+                }
+            }
+            catch { }
+        }
+
+        private void SaveCustomLabel(string key, string text)
+        {
+            text = (text ?? string.Empty).Trim();
+            if (text.Length == 0) customLabels.Remove(key); else customLabels[key] = text;
+            try
+            {
+                string path = LabelStorePath();
+                string dir = System.IO.Path.GetDirectoryName(path);
+                if (!System.IO.Directory.Exists(dir)) System.IO.Directory.CreateDirectory(dir);
+                var lines = new List<string>();
+                foreach (var pair in customLabels) lines.Add(pair.Key + "\t" + pair.Value);
+                lines.Sort(StringComparer.Ordinal);
+                System.IO.File.WriteAllLines(path, lines.ToArray(), new System.Text.UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        private static string KeyOf(MapGroup group, MapMarker marker)
+        {
+            var invariant = System.Globalization.CultureInfo.InvariantCulture;
+            return group.Key + "|" + marker.X.ToString("F5", invariant) + "|" + marker.Y.ToString("F5", invariant);
+        }
+
+        internal string DisplayName(MapGroup group, MapMarker marker)
+        {
+            string text;
+            if (customLabels.TryGetValue(KeyOf(group, marker), out text) && !string.IsNullOrEmpty(text)) return text;
+            return group.Title;
+        }
+
         // ================= 缩放控件 =================
         private UIElement BuildZoomControls()
         {
@@ -855,7 +1030,6 @@ namespace ItemViewer
         {
             zoom = 1.0;
             FitViewport();
-            ApplyMarkerScale();
             RenderMarkers();
         }
 
@@ -879,12 +1053,17 @@ namespace ItemViewer
         private void FitViewport()
         {
             if (mapHost.ActualWidth < 1 || mapHost.ActualHeight < 1) return;
-            baseFit = Math.Max(mapHost.ActualWidth / DesignW, mapHost.ActualHeight / DesignH);
+            baseFit = Math.Max(mapHost.ActualWidth / designW, mapHost.ActualHeight / designH);
+            // 最高放大到原始像素的 1.2 倍，再往上就是单纯拉大像素，画面会糊。
+            maxZoom = Math.Max(1.5, 1.2 / baseFit);
+            if (zoom > maxZoom) zoom = maxZoom;
+            if (zoom < 1.0) zoom = 1.0;
             double s = baseFit * zoom;
             scale.ScaleX = scale.ScaleY = s;
-            translate.X = (mapHost.ActualWidth - DesignW * s) / 2;
-            translate.Y = (mapHost.ActualHeight - DesignH * s) / 2;
-            ApplyMarkerScale();
+            translate.X = (mapHost.ActualWidth - designW * s) / 2;
+            translate.Y = (mapHost.ActualHeight - designH * s) / 2;
+            // 铺满与放大两种状态切换时重排标记，标签只在该出现的时候出现。
+            RenderMarkers();
         }
 
         private void OnWheel(object sender, MouseWheelEventArgs e)
@@ -900,8 +1079,8 @@ namespace ItemViewer
             if (oldScale <= 0.001) return;
             double previous = zoom;
             zoom = zoom * factor;
-            if (zoom < 0.2) zoom = 0.2;
-            if (zoom > 6.0) zoom = 6.0;
+            if (zoom < 1.0) zoom = 1.0;
+            if (zoom > maxZoom) zoom = maxZoom;
             if (Math.Abs(zoom - previous) < 0.0001) return;
 
             double newScale = baseFit * zoom;
@@ -911,8 +1090,7 @@ namespace ItemViewer
             translate.X = p.X - cx * newScale;
             translate.Y = p.Y - cy * newScale;
 
-            var labelsNow = zoom >= 1.35;
-            if (labelsNow != labelState) RenderMarkers(); else ApplyMarkerScale();
+            RenderMarkers();
         }
 
         private void OnLeftDown(object sender, MouseButtonEventArgs e)
@@ -933,12 +1111,16 @@ namespace ItemViewer
             if (Math.Abs(dx) > 3 || Math.Abs(dy) > 3) moved = true;
             translate.X = translateStart.X + dx;
             translate.Y = translateStart.Y + dy;
+            if (markerLayer != null) markerLayer.InvalidateVisual();
         }
 
         private void OnLeftUp(object sender, MouseButtonEventArgs e)
         {
             dragging = false;
             if (mapHost.IsMouseCaptured) mapHost.ReleaseMouseCapture();
+            if (moved || markerLayer == null) return;
+            var hit = HitMarker(e.GetPosition(markerLayer));
+            if (hit != null) ShowInfo(hit.Group, hit.Marker);
         }
 
         private void LoadMap()
@@ -951,6 +1133,16 @@ namespace ItemViewer
             bitmap.StreamSource = stream;
             bitmap.CacheOption = BitmapCacheOption.OnLoad;
             bitmap.EndInit();
+            // 画布与底图同尺寸：缩放按原始像素算，放大到 1:1 也不会有二次插值的糊边。
+            if (bitmap.PixelWidth > 0 && bitmap.PixelHeight > 0)
+            {
+                designW = bitmap.PixelWidth;
+                designH = bitmap.PixelHeight;
+                contentHost.Width = designW;
+                contentHost.Height = designH;
+                mapImage.Width = designW;
+                mapImage.Height = designH;
+            }
             mapImage.Source = bitmap;
         }
 
@@ -964,23 +1156,90 @@ namespace ItemViewer
             return (Brush)new BrushConverter().ConvertFromString(fallback);
         }
 
-        internal int MarkerCount { get { return visuals.Count; } }
+        internal int MarkerCount { get { return visibleNow.Count; } }
 
         internal void CollapseForVerify(bool value) { SetCollapsed(value); }
+
+        // 自检截图用：把第一个分段整体打开或关闭。
+        internal void SectionForVerify(bool value)
+        {
+            if (sectionRows.Count > 0) SetSection(sectionRows[0].Section, value);
+        }
 
         internal void ZoomForVerify() { ZoomBy(2.4, null); }
 
         internal void OpenFirstMarkerForVerify()
         {
-            if (visuals.Count > 0) ShowInfo(visuals[0].Group, visuals[0].Marker);
+            if (visibleNow.Count > 0) ShowInfo(visibleNow[0].Group, visibleNow[0].Marker);
         }
 
+        // 自检截图用：打开首个标记并进入改名状态。
+        internal void EditFirstMarkerForVerify()
+        {
+            if (visibleNow.Count == 0) return;
+            ShowInfo(visibleNow[0].Group, visibleNow[0].Marker);
+            BeginLabelEdit(visibleNow[0].Group, visibleNow[0].Marker);
+        }
+
+        internal void ZoomForNativeVerify()
+        {
+            zoom = maxZoom;
+            FitViewport();
+            RenderMarkers();
+        }
+
+        internal void CloseInfoForVerify() { infoCard.Visibility = Visibility.Collapsed; }
+
         internal void Verify()        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            RenderMarkers();
+            UpdateLayout();
+            long toggleMs = watch.ElapsedMilliseconds;
+            watch.Restart();
+            var probe = new DrawingVisual();
+            using (var context = probe.RenderOpen()) PaintMarkers(context, markerLayer);
+            long drawMs = watch.ElapsedMilliseconds;
+            watch.Restart();
+            var snapshot = new List<string>(enabled);
+            SetAllGroups(true);
+            UpdateLayout();
+            long showAllMs = watch.ElapsedMilliseconds;
+            watch.Restart();
+            SetAllGroups(false);
+            UpdateLayout();
+            long hideAllMs = watch.ElapsedMilliseconds;
+            watch.Restart();
+            SetAllGroups(true);
+            UpdateLayout();
+            long showAgainMs = watch.ElapsedMilliseconds;
+            // 分段选择框自检：整段关闭后该段小组全灭、框变未勾，再打开恢复全选。
+            var sectionState = "skipped";
+            if (sectionRows.Count > 0 && sectionRows[0].Section.Groups.Count > 0)
+            {
+                var probeSection = sectionRows[0];
+                SetSection(probeSection.Section, false);
+                UpdateLayout();
+                var offOk = probeSection.Box.IsChecked == false;
+                foreach (var group in probeSection.Section.Groups) { if (enabled.Contains(group.Key)) offOk = false; }
+                SetSection(probeSection.Section, true);
+                UpdateLayout();
+                var onOk = probeSection.Box.IsChecked == true;
+                foreach (var group in probeSection.Section.Groups) { if (!enabled.Contains(group.Key)) onOk = false; }
+                sectionState = (offOk && onOk) ? "ok" : "fail";
+            }
+            // 量完恢复默认勾选，截图仍是用户看到的那一套。
+            enabled.Clear();
+            foreach (var key in snapshot) enabled.Add(key);
+            SyncCheckBoxes();
+            RenderMarkers();
+            UpdateLayout();
             var diagnostics = "host=" + (int)mapHost.ActualWidth + "x" + (int)mapHost.ActualHeight
                 + " image=" + (mapImage.Source == null ? "null" : mapImage.Source.GetType().Name)
                 + " canvas=" + (int)contentHost.ActualWidth + "x" + (int)contentHost.ActualHeight
                 + " scale=" + scale.ScaleX.ToString("0.###") + " tx=" + (int)translate.X + " ty=" + (int)translate.Y
-                + " markers=" + visuals.Count + " total=" + MapData.TotalMarkers + " groups=" + MapData.Groups.Count;
+                + " drawn=" + visibleNow.Count + " draw=" + drawMs + "ms toggle=" + toggleMs + "ms showAll=" + showAllMs + "ms hideAll=" + hideAllMs + "ms showAgain=" + showAgainMs + "ms"
+                + " total=" + MapData.TotalMarkers + " groups=" + MapData.Groups.Count
+                + " section=" + sectionState;
             try
             {
                 var logPath = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "map-diagnostics.txt");
@@ -989,8 +1248,9 @@ namespace ItemViewer
             catch { }
             if (MapData.TotalMarkers < 100) throw new Exception("Map markers are missing. " + diagnostics);
             if (mapImage.Source == null) throw new Exception("Map background is missing. " + diagnostics);
-            if (visuals.Count == 0) throw new Exception("No map markers rendered. " + diagnostics);
+            if (visibleNow.Count == 0) throw new Exception("No map markers rendered. " + diagnostics);
             if (sidebar.ActualWidth < 40) throw new Exception("Map sidebar is not visible. " + diagnostics);
+            if (sectionState == "fail") throw new Exception("Section checkbox does not toggle the whole section. " + diagnostics);
         }
     }
 }
