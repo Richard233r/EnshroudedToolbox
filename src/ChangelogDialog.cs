@@ -144,6 +144,16 @@ namespace ItemViewer
             {
                 new
                 {
+                    Version = "1.0.5",
+                    Date = "2026-12-14",
+                    Changes = new[]
+                    {
+                        L("应用全局图标更换为雾锁王国场景图：窗口标题栏、任务栏、EXE 文件图标与系统托盘统一使用同一套新图标。", "The global app icon is replaced with an Enshrouded scene artwork: the title bar, taskbar, EXE file icon and system tray now share one set of icons."),
+                        L("系统托盘图标由 Windows 默认应用图标改为与应用一致的新图标。", "The tray icon no longer uses the Windows default application icon; it now matches the app icon.")
+                    }
+                },
+                new
+                {
                     Version = "1.0.4",
                     Date = "2026-12-05",
                     Changes = new[]

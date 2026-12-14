@@ -53,6 +53,8 @@ namespace ItemViewer
         private readonly FrameworkElement navigationViewport;
         private readonly Image background;
         private System.Windows.Forms.NotifyIcon tray;
+        private System.Drawing.Icon trayIcon;
+        private MemoryStream trayIconStream;
         private bool reallyExit, loading;
         private string imageError = "";
         public FrameworkElement Page { get; private set; }
@@ -142,11 +144,30 @@ namespace ItemViewer
         private void EnsureTray()
         {
             if (tray != null) return;
-            tray = new System.Windows.Forms.NotifyIcon { Icon = System.Drawing.SystemIcons.Application, Text = L("雾锁王国工具箱", "Enshrouded Toolbox"), Visible = true };
+            tray = new System.Windows.Forms.NotifyIcon { Icon = LoadTrayIcon(), Text = L("雾锁王国工具箱", "Enshrouded Toolbox"), Visible = true };
             System.Windows.Forms.ContextMenuStrip menu = new System.Windows.Forms.ContextMenuStrip();
             menu.Items.Add(L("打开", "Open"), null, delegate { ShowWindow(); });
             menu.Items.Add(L("退出", "Exit"), null, delegate { reallyExit = true; window.Close(); });
             tray.ContextMenuStrip = menu; tray.DoubleClick += delegate { ShowWindow(); };
+        }
+        // Tray icon reuses the same embedded AppIcon.ico as the window and taskbar,
+        // falling back to the system application icon if the resource cannot be read.
+        private System.Drawing.Icon LoadTrayIcon()
+        {
+            try
+            {
+                var assembly = System.Reflection.Assembly.GetExecutingAssembly();
+                using (Stream stream = assembly.GetManifestResourceStream("Assets.AppIcon.ico"))
+                {
+                    if (stream == null) return System.Drawing.SystemIcons.Application;
+                    byte[] bytes = new byte[stream.Length];
+                    stream.Read(bytes, 0, bytes.Length);
+                    trayIconStream = new MemoryStream(bytes);
+                    trayIcon = new System.Drawing.Icon(trayIconStream, new System.Drawing.Size(16, 16));
+                    return trayIcon;
+                }
+            }
+            catch { return System.Drawing.SystemIcons.Application; }
         }
         private void ShowWindow() { window.Show(); if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal; window.Activate(); }
         // Verification helper: show a background file without touching the saved settings.
@@ -158,7 +179,7 @@ namespace ItemViewer
             Render();
         }
 
-        public void Dispose() { if (tray != null) { tray.Visible = false; if (tray.ContextMenuStrip != null) tray.ContextMenuStrip.Dispose(); tray.Dispose(); tray = null; } }
+        public void Dispose() { if (tray != null) { tray.Visible = false; if (tray.ContextMenuStrip != null) tray.ContextMenuStrip.Dispose(); tray.Dispose(); tray = null; } if (trayIcon != null) { trayIcon.Dispose(); trayIcon = null; } if (trayIconStream != null) { trayIconStream.Dispose(); trayIconStream = null; } }
         // Reads the read-only background row straight from the settings page object graph.
         private static Wpf.Ui.Controls.TextBox FindImageNameBox(StackPanel panel)
         {
